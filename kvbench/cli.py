@@ -8,6 +8,7 @@ from typing import List, Optional
 from .models import MODELS, GPUS, get_model, get_gpu
 from .calculator import KVQuantMode, compute_vram, compute_roofline, sweep_context_lengths
 from .bench import BenchConfig, run_benchmark, run_mock_benchmark
+from .tail_latency import simulate_kv_refresh_tail
 
 
 def _print_output(data: dict, as_json: bool) -> None:
@@ -77,6 +78,15 @@ def main(argv: Optional[List[str]] = None) -> int:
     p_bench.add_argument("--api-key", default=None)
     p_bench.add_argument("--mock", action="store_true", help="Run against in-process SSE mock server")
     p_bench.add_argument("--json", action="store_true", dest="as_json")
+
+    # tail-sim
+    p_tail = sub.add_parser("tail-sim", help="Simulate bunched vs staggered vs async-prefetch KV refresh p99 latency")
+    p_tail.add_argument("--num-layers", type=int, default=32)
+    p_tail.add_argument("--decode-steps", type=int, default=256)
+    p_tail.add_argument("--refresh-interval", type=int, default=32)
+    p_tail.add_argument("--base-step-ms", type=float, default=10.75)
+    p_tail.add_argument("--layer-refresh-ms", type=float, default=2.25)
+    p_tail.add_argument("--json", action="store_true", dest="as_json")
 
     args = parser.parse_args(argv)
 
@@ -169,6 +179,25 @@ def main(argv: Optional[List[str]] = None) -> int:
                 )
             )
         _print_output(res.to_dict(), args.as_json)
+        return 0
+
+    if args.cmd == "tail-sim":
+        reps = simulate_kv_refresh_tail(
+            num_layers=args.num_layers,
+            decode_steps=args.decode_steps,
+            refresh_interval=args.refresh_interval,
+            base_step_ms=args.base_step_ms,
+            layer_refresh_ms=args.layer_refresh_ms,
+        )
+        out = {k: v.to_dict() for k, v in reps.items()}
+        if args.as_json:
+            print(json.dumps(out, indent=2, sort_keys=True))
+        else:
+            print("| strategy | p50_ms | p95_ms | p99_ms | max_ms | p99_speedup |")
+            print("|:---|---:|---:|---:|---:|---:|")
+            for k in ("bunched", "staggered", "async_prefetch"):
+                r = reps[k]
+                print(f"| {r.strategy} | {r.p50_ms} | {r.p95_ms} | {r.p99_ms} | {r.max_ms} | {r.p99_vs_bunched_speedup}x |")
         return 0
 
     return 1
