@@ -2,13 +2,13 @@
 
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, asdict
-from http.server import BaseHTTPRequestHandler, HTTPServer
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import hashlib
 import json
 import math
 import threading
 import time
-from typing import List, Optional
+from typing import Dict, List, Optional
 import urllib.request
 
 
@@ -54,19 +54,24 @@ class BenchResult:
         return asdict(self)
 
 
-def percentile(values: List[float], p: float) -> float:
-    if not values:
+def _percentile_sorted(sorted_vals: List[float], p: float) -> float:
+    if not sorted_vals:
         return 0.0
-    s = sorted(values)
-    k = (len(s) - 1) * (p / 100.0)
+    k = (len(sorted_vals) - 1) * (p / 100.0)
     f = math.floor(k)
     c = math.ceil(k)
     if f == c:
-        return float(s[int(k)])
-    return float(s[f] * (c - k) + s[c] * (k - f))
+        return float(sorted_vals[int(k)])
+    return float(sorted_vals[f] * (c - k) + sorted_vals[c] * (k - f))
 
 
-def _single_sse_request(cfg: BenchConfig) -> RequestMetrics:
+def percentile(values: List[float], p: float) -> float:
+    if not values:
+        return 0.0
+    return _percentile_sorted(sorted(values), p)
+
+
+def _build_request_parts(cfg: BenchConfig) -> tuple[bytes, Dict[str, str]]:
     payload = json.dumps({
         "model": cfg.model,
         "messages": [{"role": "user", "content": cfg.prompt}],
@@ -76,6 +81,16 @@ def _single_sse_request(cfg: BenchConfig) -> RequestMetrics:
     headers = {"Content-Type": "application/json", "Accept": "text/event-stream"}
     if cfg.api_key:
         headers["Authorization"] = f"Bearer {cfg.api_key}"
+    return payload, headers
+
+
+def _single_sse_request(
+    cfg: BenchConfig,
+    payload: Optional[bytes] = None,
+    headers: Optional[Dict[str, str]] = None,
+) -> RequestMetrics:
+    if payload is None or headers is None:
+        payload, headers = _build_request_parts(cfg)
 
     req = urllib.request.Request(cfg.url, data=payload, headers=headers, method="POST")
     t_start = time.perf_counter()
@@ -86,22 +101,24 @@ def _single_sse_request(cfg: BenchConfig) -> RequestMetrics:
 
     with urllib.request.urlopen(req, timeout=cfg.timeout_s) as resp:
         for raw_line in resp:
-            line = raw_line.decode("utf-8", errors="replace").strip()
-            if not line.startswith("data:"):
-                continue
-            data_str = line[5:].strip()
-            if data_str == "[DONE]":
+            # Fast-path bytes check skips blank SSE delimiters without UTF-8 decode
+            if not raw_line.startswith(b"data:"):
+                stripped = raw_line.lstrip()
+                if not stripped.startswith(b"data:"):
+                    continue
+                raw_line = stripped
+            data_bytes = raw_line[5:].strip()
+            if data_bytes == b"[DONE]":
                 break
             try:
-                chunk = json.loads(data_str)
-            except json.JSONDecodeError:
+                chunk = json.loads(data_bytes)
+            except (json.JSONDecodeError, UnicodeDecodeError):
                 continue
-            choices = chunk.get("choices") or []
+            choices = chunk.get("choices")
             if not choices:
                 continue
-            delta = choices[0].get("delta") or {}
-            content = delta.get("content")
-            if content:
+            delta = choices[0].get("delta")
+            if delta and delta.get("content"):
                 now = time.perf_counter()
                 if t_first is None:
                     t_first = now
@@ -121,11 +138,13 @@ def run_benchmark(cfg: BenchConfig) -> BenchResult:
     if cfg.num_requests <= 0 or cfg.concurrency <= 0:
         raise ValueError("num_requests and concurrency must be > 0")
 
+    payload, headers = _build_request_parts(cfg)
+
     t0 = time.perf_counter()
     results: List[RequestMetrics] = []
     failed = 0
     with ThreadPoolExecutor(max_workers=cfg.concurrency) as ex:
-        futs = [ex.submit(_single_sse_request, cfg) for _ in range(cfg.num_requests)]
+        futs = [ex.submit(_single_sse_request, cfg, payload, headers) for _ in range(cfg.num_requests)]
         for f in futs:
             try:
                 results.append(f.result())
@@ -133,8 +152,8 @@ def run_benchmark(cfg: BenchConfig) -> BenchResult:
                 failed += 1
     wall_s = max(1e-6, time.perf_counter() - t0)
 
-    ttfts = [r.ttft_ms for r in results]
-    all_itls = [x for r in results for x in r.itl_ms]
+    sorted_ttfts = sorted(r.ttft_ms for r in results)
+    sorted_itls = sorted(x for r in results for x in r.itl_ms)
     total_toks = sum(r.output_tokens for r in results)
 
     summary = {
@@ -144,11 +163,11 @@ def run_benchmark(cfg: BenchConfig) -> BenchResult:
         "concurrency": cfg.concurrency,
         "succeeded": len(results),
         "failed": failed,
-        "ttft_p50_ms": round(percentile(ttfts, 50), 3),
-        "ttft_p95_ms": round(percentile(ttfts, 95), 3),
-        "itl_p50_ms": round(percentile(all_itls, 50), 3),
-        "itl_p95_ms": round(percentile(all_itls, 95), 3),
-        "itl_p99_ms": round(percentile(all_itls, 99), 3),
+        "ttft_p50_ms": round(_percentile_sorted(sorted_ttfts, 50), 3),
+        "ttft_p95_ms": round(_percentile_sorted(sorted_ttfts, 95), 3),
+        "itl_p50_ms": round(_percentile_sorted(sorted_itls, 50), 3),
+        "itl_p95_ms": round(_percentile_sorted(sorted_itls, 95), 3),
+        "itl_p99_ms": round(_percentile_sorted(sorted_itls, 99), 3),
         "total_output_tokens": total_toks,
         "throughput_tok_s": round(total_toks / wall_s, 2),
         "wall_time_s": round(wall_s, 4),
@@ -190,7 +209,7 @@ def run_mock_benchmark(
         def log_message(self, format, *args):
             return
 
-    server = HTTPServer(("127.0.0.1", 0), _MockSSEHandler)
+    server = ThreadingHTTPServer(("127.0.0.1", 0), _MockSSEHandler)
     port = server.server_address[1]
     t = threading.Thread(target=server.serve_forever, daemon=True)
     t.start()
