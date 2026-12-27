@@ -179,6 +179,24 @@ GPUS: Dict[str, GpuSpec] = {
         interconnect_gb_s=0.0,
         notes="Unified Memory (approx 96GB usable GPU)",
     ),
+    "m5-ultra-256gb": GpuSpec(
+        name="Apple M5 Ultra 256GB",
+        vram_gb=256.0,
+        hbm_bandwidth_gb_s=819.0,
+        bf16_tflops=108.0,
+        fp8_tflops=108.0,
+        interconnect_gb_s=0.0,
+        notes="Unified Memory (sig-016 Mac Studio workstation)",
+    ),
+    "strix-halo-128gb": GpuSpec(
+        name="AMD Strix Halo 128GB (Ryzen AI Max+ 395)",
+        vram_gb=128.0,
+        hbm_bandwidth_gb_s=256.0,
+        bf16_tflops=60.0,
+        fp8_tflops=60.0,
+        interconnect_gb_s=0.0,
+        notes="Unified Memory LPDDR5X-8000 (sig-016 local AI box)",
+    ),
 }
 
 
