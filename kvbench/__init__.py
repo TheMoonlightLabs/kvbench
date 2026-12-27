@@ -10,8 +10,9 @@ from .calculator import (
     sweep_context_lengths,
 )
 from .bench import BenchConfig, BenchResult, run_benchmark, run_mock_benchmark
+from .tail_latency import TailSimReport, simulate_kv_refresh_tail
 
-__version__ = "0.1.0"
+__version__ = "0.2.0"
 __all__ = [
     "MODELS",
     "GPUS",
