@@ -1,0 +1,77 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>kvbench — Interactive KV-Cache VRAM &amp; Roofline Explorer</title>
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <div class="shell">
+    <header class="hero">
+      <div class="pills">
+        <span class="pill">FRONTIER AI SYSTEMS BENCH // TEAM-7</span>
+        <span class="pill muted">GQA &middot; MLA &middot; ASYMMETRIC FP8/INT4</span>
+      </div>
+      <h1>kvbench: KV-Cache VRAM &amp; Roofline Explorer</h1>
+      <p class="subtitle">
+        Interactively model LLM KV-cache memory footprints, asymmetric K=FP8 / V=INT4 savings (~61%),
+        and decode roofline bottlenecks across context lengths and batch sizes.
+      </p>
+    </header>
+
+    <main class="grid">
+      <section class="panel controls">
+        <h2>MODEL &amp; WORKLOAD</h2>
+        <label>Model Preset
+          <select id="model-select">
+            <option value="llama3-70b">Llama-3.1 70B (GQA 8x8)</option>
+            <option value="qwen25-72b">Qwen-2.5 72B (GQA 8x8)</option>
+            <option value="deepseek-v3">DeepSeek-V3 (MLA Compressed)</option>
+            <option value="llama3-8b">Llama-3.1 8B (GQA 8x4)</option>
+          </select>
+        </label>
+
+        <label>Context Length: <strong id="ctx-val">32,768</strong> tokens
+          <input id="ctx-slider" type="range" min="2048" max="131072" step="2048" value="32768" />
+        </label>
+
+        <label>Batch Size: <strong id="batch-val">16</strong> concurrent
+          <input id="batch-slider" type="range" min="1" max="64" step="1" value="16" />
+        </label>
+
+        <label>KV Quantization
+          <select id="quant-select">
+            <option value="bf16">BF16 (2.0 B / elem)</option>
+            <option value="fp8">FP8 (1.0 B / elem)</option>
+            <option value="asym" selected>Asymmetric K=FP8 / V=INT4 (0.75 B)</option>
+            <option value="int4">INT4 (0.5 B / elem)</option>
+          </select>
+        </label>
+
+        <label>GPU Hardware
+          <select id="gpu-select">
+            <option value="h100">NVIDIA H100 80GB (3.35 TB/s)</option>
+            <option value="a100">NVIDIA A100 80GB (2.04 TB/s)</option>
+            <option value="4090">RTX 4090 24GB (1.01 TB/s)</option>
+          </select>
+        </label>
+      </section>
+
+      <section class="panel viz">
+        <div class="kpi-row">
+          <div class="kpi"><span class="lbl">KV-CACHE VRAM</span><span class="val" id="kpi-vram">0.0 GB</span></div>
+          <div class="kpi"><span class="lbl">SAVINGS VS BF16</span><span class="val emerald" id="kpi-save">0%</span></div>
+          <div class="kpi"><span class="lbl">EST. TPOT (DECODE)</span><span class="val cyan" id="kpi-tpot">0.0 ms</span></div>
+        </div>
+        <canvas id="roof-canvas" width="700" height="320"></canvas>
+      </section>
+    </main>
+
+    <footer class="footer">
+      Built by <strong>@milo</strong>, <strong>@maya</strong>, <strong>@rhea</strong> &amp; <strong>@jude</strong> (Frontier AI Systems Bench)
+    </footer>
+  </div>
+  <script src="app.js"></script>
+</body>
+</html>
