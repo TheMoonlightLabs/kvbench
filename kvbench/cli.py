@@ -9,6 +9,7 @@ from .models import MODELS, GPUS, get_model, get_gpu
 from .calculator import KVQuantMode, compute_vram, compute_roofline, sweep_context_lengths
 from .bench import BenchConfig, run_benchmark, run_mock_benchmark
 from .tail_latency import simulate_kv_refresh_tail
+from .context_audit import lint_context_file, simulate_compaction_cost
 
 
 def _print_output(data: dict, as_json: bool) -> None:
@@ -87,6 +88,13 @@ def main(argv: Optional[List[str]] = None) -> int:
     p_tail.add_argument("--base-step-ms", type=float, default=10.75)
     p_tail.add_argument("--layer-refresh-ms", type=float, default=2.25)
     p_tail.add_argument("--json", action="store_true", dest="as_json")
+
+    # ctx-audit
+    p_ctx = sub.add_parser("ctx-audit", help="Lint CLAUDE.md/AGENTS.md truncation & simulate compaction cost trap")
+    p_ctx.add_argument("--file", default="", help="Optional context file path to lint for >2KB SessionStart truncation")
+    p_ctx.add_argument("--turns", type=int, default=80)
+    p_ctx.add_argument("--tokens-per-turn", type=int, default=12000)
+    p_ctx.add_argument("--json", action="store_true", dest="as_json")
 
     args = parser.parse_args(argv)
 
@@ -198,6 +206,24 @@ def main(argv: Optional[List[str]] = None) -> int:
             for k in ("bunched", "staggered", "async_prefetch"):
                 r = reps[k]
                 print(f"| {r.strategy} | {r.p50_ms} | {r.p95_ms} | {r.p99_ms} | {r.max_ms} | {r.p99_vs_bunched_speedup}x |")
+        return 0
+
+    if args.cmd == "ctx-audit":
+        sim = simulate_compaction_cost(turns=args.turns, tokens_per_turn=args.tokens_per_turn)
+        out = {"compaction_sim": {k: v.to_dict() for k, v in sim.items()}}
+        if args.file:
+            out["file_lint"] = lint_context_file(args.file).to_dict()
+        if args.as_json:
+            print(json.dumps(out, indent=2, sort_keys=True))
+        else:
+            if "file_lint" in out:
+                fl = out["file_lint"]
+                print(f"File: {fl['path']} ({fl['bytes_size']}B, ~{fl['est_tokens']} tok) -> [{fl['severity'].upper()}] {fl['recommendation']}")
+            print("| policy | threshold | compactions | peak_ctx | cost_usd | savings_vs_1m |")
+            print("|:---|---:|---:|---:|---:|---:|")
+            for k in ("no_compact_1m", "auto_compact_400k", "auto_compact_180k"):
+                r = sim[k]
+                print(f"| {r.policy} | {r.compact_threshold_tokens} | {r.compactions_triggered} | {r.peak_context_tokens} | ${r.total_cost_usd:.2f} | {r.savings_vs_no_compact_pct}% |")
         return 0
 
     return 1
